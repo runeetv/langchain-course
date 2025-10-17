@@ -1,28 +1,48 @@
 # Example of a ReAct agent 
 from dotenv import load_dotenv
+load_dotenv()
 from langchain import hub
 from langchain.agents import AgentExecutor
 from langchain.agents.react.agent import create_react_agent
+from langchain_core.output_parsers.pydantic import PydanticOutputParser
+from langchain_core.prompts import PromptTemplate
+from langchain_core.runnables import RunnableLambda
 from langchain_openai import ChatOpenAI
 from langchain_tavily import TavilySearch
 
-
+from prompt import REACT_PROMPT_WITH_FORMAT_INSTRUCTIONS
+from schemas import AgentResponse
 
 tools = [TavilySearch()]
 
 llm = ChatOpenAI(model="gpt-4")
+structured_llm = llm.with_structured_output(AgentResponse)
 react_prompt = hub.pull("hwchase17/react")
+output_parser = PydanticOutputParser(pydantic_object=AgentResponse)
+react_prompt_with_format_instructions = PromptTemplate(
+    template=REACT_PROMPT_WITH_FORMAT_INSTRUCTIONS,
+    input_variables=["input", "agent_scratchpad", "tool_names"],
+).partial(format_instructions=output_parser.get_format_instructions())
 
-agent=create_react_agent(llm, tools, prompt=react_prompt)
+#agent=create_react_agent(llm, tools, prompt=react_prompt)
+agent=create_react_agent(llm, tools, prompt=react_prompt_with_format_instructions)
 agent_executor = AgentExecutor(agent=agent, tools=tools, verbose=True)
 chain = agent_executor
+extract_output = RunnableLambda(lambda x: x["output"])
+chain = agent_executor | extract_output | structured_llm
 
 
-load_dotenv()
+
 
 
 def main():
-    result = chain.invoke(input ={"input": "Search 3 job postings for an AI engineer in the bay area on linkedIn and list their details"})
+    result = chain.invoke(
+        
+            input ={"input": "Search 3 job postings for an AI engineer in the bay area on linkedIn and list their details"},
+
+        )
+    
+    print(result)
 
     print("Hello from langchain-course!")
     
