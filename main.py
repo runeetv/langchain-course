@@ -1,69 +1,58 @@
-from typing import List
-
+import os
 from dotenv import load_dotenv
-from langchain_core.messages import HumanMessage, ToolMessage
-from langchain_core.tools import Tool, tool
-from langchain_openai import ChatOpenAI
-
-from callbacks import AgentCallbackHandler
-
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_pinecone import PineconeVectorStore
+from langchain_core.prompts import PromptTemplate
 load_dotenv()
 
-
-@tool
-def get_text_length(text: str) -> int:
-    """Returns the length of a text by characters"""
-    print(f"get_text_length enter with {text=}")
-    text = text.strip("'\n").strip(
-        '"'
-    )  # stripping away non alphabetic characters just in case
-
-    return len(text)
-
-
-def find_tool_by_name(tools: List[Tool], tool_name: str) -> Tool:
-    for tool in tools:
-        if tool.name == tool_name:
-            return tool
-    raise ValueError(f"Tool wtih name {tool_name} not found")
-
+from langchain import hub
+from langchain.chains.combine_documents import create_stuff_documents_chain
+from langchain.chains.retrieval import create_retrieval_chain
 
 if __name__ == "__main__":
-    print("Hello LangChain Tools (.bind_tools)!")
-    tools = [get_text_length]
 
-    llm = ChatOpenAI(
-        temperature=0,
-        callbacks=[AgentCallbackHandler()],
+    print("Starting retrieval chain process...")
+
+    embeddings = OpenAIEmbeddings(
+        openai_api_key=os.getenv("OPENAI_API_KEY"), 
+        model="text-embedding-3-small",
+        dimensions=512
     )
-    llm_with_tools = llm.bind_tools(tools)
+    llm = ChatOpenAI()
 
-    # Start conversation
-    messages = [HumanMessage(content="What is the length of the word: DOG")]
+    query = "Is vector database related to ANN search algorithms"
+    chain = PromptTemplate.from_template(template=query) | llm 
+    result = chain.invoke(input={})
+    print("Answer without RAG: \n" + str(result.content)) #result without RAG 
 
-    while True:
-        ai_message = llm_with_tools.invoke(messages)
 
-        # If the model decides to call tools, execute them and return results
-        tool_calls = getattr(ai_message, "tool_calls", None) or []
-        if len(tool_calls) > 0:
-            messages.append(ai_message)
-            for tool_call in tool_calls:
-                # tool_call is typically a dict with keys: id, type, name, args
-                tool_name = tool_call.get("name")
-                tool_args = tool_call.get("args", {})
-                tool_call_id = tool_call.get("id")
+    vectorstore = PineconeVectorStore(embedding=embeddings, index_name=os.getenv("INDEX_NAME"))
+    retrieval_qa_chat_prompt = hub.pull("langchain-ai/retrieval-qa-chat")
+    combine_docs_chain = create_stuff_documents_chain(llm , retrieval_qa_chat_prompt)
+    retrieval_chain = create_retrieval_chain(
+        retriever=vectorstore.as_retriever(),
+        combine_docs_chain=combine_docs_chain,
+    )
 
-                tool_to_use = find_tool_by_name(tools, tool_name)
-                observation = tool_to_use.invoke(tool_args)
-                print(f"observation={observation}")
+    result_rag = retrieval_chain.invoke(input={"input": query})
+    print("Answer from RAG: \n" +result_rag["answer"]) #result with RAG
 
-                messages.append(
-                    ToolMessage(content=str(observation), tool_call_id=tool_call_id)
-                )
-            # Continue loop to allow the model to use the observations
-            continue
 
-        # No tool calls -> final answer
-        print(ai_message.content)
-        break
+# Here's how it works:
+
+# Line 28: You create the vectorstore object, but this just establishes the connection - no actual database call yet.
+
+# Line 30-34: You create the retrieval_chain which includes vectorstore.as_retriever(), but this is still just setup.
+
+# Line 34: When you call retrieval_chain.invoke(), this triggers the actual vector database operations:
+
+# The query gets embedded using your OpenAI embeddings
+# The embedded query vector is sent to Pinecone to perform similarity search
+# Pinecone returns the most similar document chunks
+# Those chunks are then passed to the LLM along with your query
+# So the vector DB call happens behind the scenes when the retrieval chain is invoked. The retrieval_chain internally handles:
+
+# Converting your text query to embeddings
+# Querying Pinecone with those embeddings
+# Retrieving relevant documents
+# Combining those documents with your original query for the LLM
